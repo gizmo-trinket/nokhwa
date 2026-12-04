@@ -27,12 +27,18 @@
 //!
 //! No support or API stability will be given. Subject to change at any time.
 
+pub mod properties;
+
 #[cfg(all(windows, not(feature = "docs-only")))]
 pub mod wmf {
+    use crate::properties::{
+        describe, listed_properties, property_for, property_name, set_arguments, PropertyRange,
+        PropertyReading,
+    };
     use nokhwa_core::error::NokhwaError;
     use nokhwa_core::types::{
-        ApiBackend, CameraControl, CameraFormat, CameraIndex, CameraInfo, ControlValueDescription,
-        ControlValueSetter, FrameFormat, KnownCameraControl, KnownCameraControlFlag, Resolution,
+        ApiBackend, CameraControl, CameraFormat, CameraIndex, CameraInfo, ControlValueSetter,
+        FrameFormat, KnownCameraControl, KsControlId, KsPropertySet, Resolution,
     };
     use once_cell::sync::Lazy;
     use std::ffi::c_void;
@@ -46,7 +52,6 @@ pub mod wmf {
             Arc,
         },
     };
-    use windows::Win32::Media::DirectShow::{CameraControl_Flags_Auto, CameraControl_Flags_Manual};
     use windows::Win32::Media::MediaFoundation::{
         MFCreateSample, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
     };
@@ -54,14 +59,7 @@ pub mod wmf {
         core::{Interface, GUID, PWSTR},
         Win32::{
             Media::{
-                DirectShow::{
-                    CameraControl_Exposure, CameraControl_Focus, CameraControl_Iris,
-                    CameraControl_Pan, CameraControl_Tilt, CameraControl_Zoom, IAMCameraControl,
-                    IAMVideoProcAmp, VideoProcAmp_BacklightCompensation, VideoProcAmp_Brightness,
-                    VideoProcAmp_ColorEnable, VideoProcAmp_Contrast, VideoProcAmp_Gain,
-                    VideoProcAmp_Gamma, VideoProcAmp_Hue, VideoProcAmp_Saturation,
-                    VideoProcAmp_Sharpness, VideoProcAmp_WhiteBalance,
-                },
+                DirectShow::{IAMCameraControl, IAMVideoProcAmp},
                 KernelStreaming::GUID_NULL,
                 MediaFoundation::{
                     IMFActivate, IMFAttributes, IMFMediaSource, IMFSample, IMFSourceReader,
@@ -363,46 +361,21 @@ pub mod wmf {
         Ok(device_list)
     }
 
-    #[derive(Copy, Clone, Debug, PartialOrd, PartialEq, Eq)]
-    enum MFControlId {
-        ProcAmpBoolean(i32),
-        ProcAmpRange(i32),
-        CCValue(i32),
-        CCRange(i32),
+    /// The two property interfaces of a source, each fetched once. A camera may offer only one
+    /// of them: the error is kept and given when a property of the missing set is asked for.
+    struct PropertyInterfaces {
+        camera_control: Result<IAMCameraControl, NokhwaError>,
+        video_proc_amp: Result<IAMVideoProcAmp, NokhwaError>,
     }
 
-    #[allow(clippy::cast_sign_loss)]
-    fn kcc_to_i32(kcc: KnownCameraControl) -> Option<MFControlId> {
-        let control_id = match kcc {
-            KnownCameraControl::Brightness => MFControlId::ProcAmpRange(VideoProcAmp_Brightness.0),
-            KnownCameraControl::Contrast => MFControlId::ProcAmpRange(VideoProcAmp_Contrast.0),
-            KnownCameraControl::Hue => MFControlId::ProcAmpRange(VideoProcAmp_Hue.0),
-            KnownCameraControl::Saturation => MFControlId::ProcAmpRange(VideoProcAmp_Saturation.0),
-            KnownCameraControl::Sharpness => MFControlId::ProcAmpRange(VideoProcAmp_Sharpness.0),
-            KnownCameraControl::Gamma => MFControlId::ProcAmpRange(VideoProcAmp_Gamma.0),
-            KnownCameraControl::WhiteBalance => {
-                MFControlId::ProcAmpRange(VideoProcAmp_WhiteBalance.0)
-            }
-            KnownCameraControl::BacklightComp => {
-                MFControlId::ProcAmpBoolean(VideoProcAmp_BacklightCompensation.0)
-            }
-            KnownCameraControl::Gain => MFControlId::ProcAmpRange(VideoProcAmp_Gain.0),
-            KnownCameraControl::Pan => MFControlId::CCRange(CameraControl_Pan.0),
-            KnownCameraControl::Tilt => MFControlId::CCRange(CameraControl_Tilt.0),
-            KnownCameraControl::Zoom => MFControlId::CCRange(CameraControl_Zoom.0),
-            KnownCameraControl::Exposure => MFControlId::CCRange(CameraControl_Exposure.0),
-            KnownCameraControl::Iris => MFControlId::CCRange(CameraControl_Iris.0),
-            KnownCameraControl::Focus => MFControlId::CCRange(CameraControl_Focus.0),
-            KnownCameraControl::Other(o) => {
-                if o == VideoProcAmp_ColorEnable.0 as u128 {
-                    MFControlId::ProcAmpRange(o as i32)
-                } else {
-                    return None;
-                }
-            }
-        };
+    impl PropertyInterfaces {
+        fn camera_control(&self) -> Result<&IAMCameraControl, NokhwaError> {
+            self.camera_control.as_ref().map_err(Clone::clone)
+        }
 
-        Some(control_id)
+        fn video_proc_amp(&self) -> Result<&IAMVideoProcAmp, NokhwaError> {
+            self.video_proc_amp.as_ref().map_err(Clone::clone)
+        }
     }
 
     pub struct MediaFoundationDevice {
@@ -638,8 +611,8 @@ pub mod wmf {
             Ok(camera_format_list)
         }
 
-        pub fn control(&self, control: KnownCameraControl) -> Result<CameraControl, NokhwaError> {
-            let camera_control = unsafe {
+        fn camera_control_interface(&self) -> Result<IAMCameraControl, NokhwaError> {
+            unsafe {
                 let mut receiver: MaybeUninit<IAMCameraControl> = MaybeUninit::uninit();
                 let ptr_receiver = receiver.as_mut_ptr();
                 if let Err(why) = self.source_reader.GetServiceForStream(
@@ -650,15 +623,17 @@ pub mod wmf {
                         .cast::<IAMCameraControl>()
                         .cast::<*mut c_void>(),
                 ) {
-                    return Err(NokhwaError::SetPropertyError {
-                        property: "MF_SOURCE_READER_MEDIASOURCE".to_string(),
-                        value: "IAMCameraControl".to_string(),
+                    return Err(NokhwaError::GetPropertyError {
+                        property: "MF_SOURCE_READER_MEDIASOURCE IAMCameraControl".to_string(),
                         error: why.to_string(),
                     });
                 }
-                receiver.assume_init()
-            };
-            let video_proc_amp = unsafe {
+                Ok(receiver.assume_init())
+            }
+        }
+
+        fn video_proc_amp_interface(&self) -> Result<IAMVideoProcAmp, NokhwaError> {
+            unsafe {
                 let mut receiver: MaybeUninit<IAMVideoProcAmp> = MaybeUninit::uninit();
                 let ptr_receiver = receiver.as_mut_ptr();
                 if let Err(why) = self.source_reader.GetServiceForStream(
@@ -667,241 +642,157 @@ pub mod wmf {
                     &IAMVideoProcAmp::IID,
                     ptr_receiver.cast::<IAMVideoProcAmp>().cast::<*mut c_void>(),
                 ) {
-                    return Err(NokhwaError::SetPropertyError {
-                        property: "MF_SOURCE_READER_MEDIASOURCE".to_string(),
-                        value: "IAMVideoProcAmp".to_string(),
+                    return Err(NokhwaError::GetPropertyError {
+                        property: "MF_SOURCE_READER_MEDIASOURCE IAMVideoProcAmp".to_string(),
                         error: why.to_string(),
                     });
                 }
-                receiver.assume_init()
+                Ok(receiver.assume_init())
+            }
+        }
+
+        /// The property's range and supported modes (`GetRange`), and its value and current
+        /// mode (`Get`). Kept apart: both calls write a flags argument, and they mean different
+        /// things.
+        fn read_property(
+            interfaces: &PropertyInterfaces,
+            id: KsControlId,
+        ) -> Result<(PropertyRange, PropertyReading), NokhwaError> {
+            let property = i32::from(id.property);
+            let (mut min, mut max, mut step, mut default, mut capabilities) = (0, 0, 0, 0, 0);
+            let (mut value, mut flags) = (0, 0);
+            let name = property_name(id.set, id.property);
+            let range_result = unsafe {
+                match id.set {
+                    KsPropertySet::VideoProcAmp => interfaces.video_proc_amp()?.GetRange(
+                        property,
+                        &raw mut min,
+                        &raw mut max,
+                        &raw mut step,
+                        &raw mut default,
+                        &raw mut capabilities,
+                    ),
+                    KsPropertySet::CameraControl => interfaces.camera_control()?.GetRange(
+                        property,
+                        &raw mut min,
+                        &raw mut max,
+                        &raw mut step,
+                        &raw mut default,
+                        &raw mut capabilities,
+                    ),
+                }
             };
-
-            let mut min = 0;
-            let mut max = 0;
-            let mut step = 0;
-            let mut default = 0;
-            let mut value = 0;
-            let mut flag = 0;
-
-            let control_id = kcc_to_i32(control).ok_or(NokhwaError::SetPropertyError {
-                property: "CameraControl".to_string(),
-                value: control.to_string(),
-                error: "Does not exist".to_string(),
-            })?;
-
-            let ctrl_value_set = match control_id {
-                MFControlId::ProcAmpBoolean(id) => unsafe {
-                    if let Err(why) = video_proc_amp.GetRange(
-                        id,
-                        &mut min,
-                        &mut max,
-                        &mut step,
-                        &mut default,
-                        &mut flag,
-                    ) {
-                        return Err(NokhwaError::GetPropertyError {
-                            property: format!("{:?}: {} - Range", control_id, control),
-                            error: why.to_string(),
-                        });
+            if let Err(why) = range_result {
+                return Err(NokhwaError::GetPropertyError {
+                    property: format!("{name} - Range"),
+                    error: why.to_string(),
+                });
+            }
+            let get_result = unsafe {
+                match id.set {
+                    KsPropertySet::VideoProcAmp => {
+                        interfaces
+                            .video_proc_amp()?
+                            .Get(property, &raw mut value, &raw mut flags)
                     }
-                    if let Err(why) = video_proc_amp.Get(id, &mut value, &mut flag) {
-                        return Err(NokhwaError::GetPropertyError {
-                            property: format!("{:?}: {} - Value", control_id, control),
-                            error: why.to_string(),
-                        });
+                    KsPropertySet::CameraControl => {
+                        interfaces
+                            .camera_control()?
+                            .Get(property, &raw mut value, &raw mut flags)
                     }
-
-                    let boolval = value != 0;
-                    let booldef = default != 0;
-                    ControlValueDescription::Boolean {
-                        value: boolval,
-                        default: booldef,
-                    }
-                },
-                MFControlId::ProcAmpRange(id) => unsafe {
-                    if let Err(why) = video_proc_amp.GetRange(
-                        id,
-                        &mut min,
-                        &mut max,
-                        &mut step,
-                        &mut default,
-                        &mut flag,
-                    ) {
-                        return Err(NokhwaError::GetPropertyError {
-                            property: format!("{:?}: {} - Range", control_id, control),
-                            error: why.to_string(),
-                        });
-                    }
-                    if let Err(why) = video_proc_amp.Get(id, &mut value, &mut flag) {
-                        return Err(NokhwaError::GetPropertyError {
-                            property: format!("{:?}: {} - Value", control_id, control),
-                            error: why.to_string(),
-                        });
-                    }
-                    ControlValueDescription::IntegerRange {
-                        min: i64::from(min),
-                        max: i64::from(max),
-                        value: i64::from(value),
-                        step: i64::from(step),
-                        default: i64::from(default),
-                    }
-                },
-                MFControlId::CCValue(id) => unsafe {
-                    if let Err(why) = camera_control.GetRange(
-                        id,
-                        &mut min,
-                        &mut max,
-                        &mut step,
-                        &mut default,
-                        &mut flag,
-                    ) {
-                        return Err(NokhwaError::GetPropertyError {
-                            property: format!("{:?}: {} - Range", control_id, control),
-                            error: why.to_string(),
-                        });
-                    }
-                    if let Err(why) = camera_control.Get(id, &mut value, &mut flag) {
-                        return Err(NokhwaError::GetPropertyError {
-                            property: format!("{:?}: {} - Value", control_id, control),
-                            error: why.to_string(),
-                        });
-                    }
-
-                    ControlValueDescription::Integer {
-                        value: i64::from(value),
-                        default: i64::from(default),
-                        step: i64::from(step),
-                    }
-                },
-                MFControlId::CCRange(id) => unsafe {
-                    if let Err(why) = camera_control.GetRange(
-                        id,
-                        &mut min,
-                        &mut max,
-                        &mut step,
-                        &mut default,
-                        &mut flag,
-                    ) {
-                        return Err(NokhwaError::GetPropertyError {
-                            property: format!("{:?}: {} - Range", control_id, control),
-                            error: why.to_string(),
-                        });
-                    }
-                    if let Err(why) = camera_control.Get(id, &mut value, &mut flag) {
-                        return Err(NokhwaError::GetPropertyError {
-                            property: format!("{:?}: {} - Value", control_id, control),
-                            error: why.to_string(),
-                        });
-                    }
-                    ControlValueDescription::IntegerRange {
-                        min: i64::from(min),
-                        max: i64::from(max),
-                        value: i64::from(value),
-                        step: i64::from(step),
-                        default: i64::from(default),
-                    }
-                },
+                }
             };
-
-            let is_manual = if flag == CameraControl_Flags_Manual.0 {
-                KnownCameraControlFlag::Manual
-            } else {
-                KnownCameraControlFlag::Automatic
-            };
-
-            Ok(CameraControl::new(
-                control,
-                control.to_string(),
-                ctrl_value_set,
-                vec![is_manual],
-                true,
+            if let Err(why) = get_result {
+                return Err(NokhwaError::GetPropertyError {
+                    property: format!("{name} - Value"),
+                    error: why.to_string(),
+                });
+            }
+            Ok((
+                PropertyRange {
+                    min,
+                    max,
+                    step,
+                    default,
+                    capabilities,
+                },
+                PropertyReading { value, flags },
             ))
         }
 
+        fn interfaces(&self) -> PropertyInterfaces {
+            PropertyInterfaces {
+                camera_control: self.camera_control_interface(),
+                video_proc_amp: self.video_proc_amp_interface(),
+            }
+        }
+
+        pub fn control(&self, control: KnownCameraControl) -> Result<CameraControl, NokhwaError> {
+            let id = property_for(control).ok_or(NokhwaError::GetPropertyError {
+                property: control.to_string(),
+                error: "Does not exist".to_string(),
+            })?;
+            let (range, reading) = Self::read_property(&self.interfaces(), id)?;
+            if id.auto && !range.supports_auto() {
+                return Err(NokhwaError::GetPropertyError {
+                    property: control.to_string(),
+                    error: "the property has no automatic mode".to_string(),
+                });
+            }
+            Ok(describe(id, &range, &reading))
+        }
+
+        /// Every property the camera reports a range for (see [`listed_properties`]), and for
+        /// each that has an automatic mode, an on/off control for that mode right after it.
+        pub fn controls(&self) -> Vec<CameraControl> {
+            let interfaces = self.interfaces();
+            let mut controls = Vec::new();
+            for id in listed_properties() {
+                let Ok((range, reading)) = Self::read_property(&interfaces, id) else {
+                    continue;
+                };
+                controls.push(describe(id, &range, &reading));
+                if range.supports_auto() {
+                    let auto = KsControlId::auto_mode(id.set, id.property);
+                    controls.push(describe(auto, &range, &reading));
+                }
+            }
+            controls
+        }
+
+        /// Sets a property's value (in manual mode), or, for an automatic-mode control, switches
+        /// the property between automatic (`true`) and manual (`false`) mode.
         pub fn set_control(
             &mut self,
             control: KnownCameraControl,
             value: ControlValueSetter,
         ) -> Result<(), NokhwaError> {
-            let current_value = self.control(control)?;
-
-            let camera_control = unsafe {
-                let mut receiver: MaybeUninit<IAMCameraControl> = MaybeUninit::uninit();
-                let ptr_receiver = receiver.as_mut_ptr();
-                if let Err(why) = self.source_reader.GetServiceForStream(
-                    MF_SOURCE_READER_MEDIASOURCE,
-                    &GUID_NULL,
-                    &IAMCameraControl::IID,
-                    ptr_receiver
-                        .cast::<IAMCameraControl>()
-                        .cast::<*mut c_void>(),
-                ) {
-                    return Err(NokhwaError::SetPropertyError {
-                        property: "MF_SOURCE_READER_MEDIASOURCE".to_string(),
-                        value: "IAMCameraControl".to_string(),
-                        error: why.to_string(),
-                    });
-                }
-                receiver.assume_init()
-            };
-            let video_proc_amp = unsafe {
-                let mut receiver: MaybeUninit<IAMVideoProcAmp> = MaybeUninit::uninit();
-                let ptr_receiver = receiver.as_mut_ptr();
-                if let Err(why) = self.source_reader.GetServiceForStream(
-                    MF_SOURCE_READER_MEDIASOURCE,
-                    &GUID_NULL,
-                    &IAMVideoProcAmp::IID,
-                    ptr_receiver.cast::<IAMVideoProcAmp>().cast::<*mut c_void>(),
-                ) {
-                    return Err(NokhwaError::SetPropertyError {
-                        property: "MF_SOURCE_READER_MEDIASOURCE".to_string(),
-                        value: "IAMVideoProcAmp".to_string(),
-                        error: why.to_string(),
-                    });
-                }
-                receiver.assume_init()
-            };
-
-            let control_id = kcc_to_i32(control).ok_or(NokhwaError::SetPropertyError {
+            let id = property_for(control).ok_or(NokhwaError::SetPropertyError {
                 property: "CameraControl".to_string(),
                 value: control.to_string(),
                 error: "Does not exist".to_string(),
             })?;
+            let interfaces = self.interfaces();
+            let (range, current) = Self::read_property(&interfaces, id)?;
+            let (ctrl_value, flags) = set_arguments(id, &range, &current, &value)?;
+            let property = i32::from(id.property);
 
-            let ctrl_value = match value {
-                ControlValueSetter::Integer(i) => i as i32,
-                ControlValueSetter::Boolean(b) => i32::from(b),
-                v => {
-                    return Err(NokhwaError::StructureError {
-                        structure: format!("ControlValueSetter {}", v),
-                        error: "invalid value type".to_string(),
-                    })
+            let result = unsafe {
+                match id.set {
+                    KsPropertySet::VideoProcAmp => interfaces
+                        .video_proc_amp()?
+                        .Set(property, ctrl_value, flags),
+                    KsPropertySet::CameraControl => interfaces
+                        .camera_control()?
+                        .Set(property, ctrl_value, flags),
                 }
             };
-
-            match control_id {
-                MFControlId::ProcAmpBoolean(id) | MFControlId::ProcAmpRange(id) => unsafe {
-                    if let Err(why) =
-                        video_proc_amp.Set(id, ctrl_value, CameraControl_Flags_Manual.0)
-                    {
-                        return Err(NokhwaError::SetPropertyError {
-                            property: control.to_string(),
-                            value: ctrl_value.to_string(),
-                            error: why.to_string(),
-                        });
-                    }
-                },
-                MFControlId::CCValue(id) | MFControlId::CCRange(id) => unsafe {
-                    if let Err(why) =
-                        camera_control.Set(id, ctrl_value, CameraControl_Flags_Manual.0)
-                    {
-                        return Err(NokhwaError::SetPropertyError {
-                            property: control.to_string(),
-                            value: ctrl_value.to_string(),
-                            error: why.to_string(),
-                        });
-                    }
-                },
+            if let Err(why) = result {
+                return Err(NokhwaError::SetPropertyError {
+                    property: control.to_string(),
+                    value: value.to_string(),
+                    error: why.to_string(),
+                });
             }
 
             Ok(())
@@ -1284,6 +1175,10 @@ pub mod wmf {
             Err(NokhwaError::NotImplementedError(
                 "Only on Windows".to_string(),
             ))
+        }
+
+        pub fn controls(&self) -> Vec<CameraControl> {
+            Vec::new()
         }
 
         pub fn set_control(

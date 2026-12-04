@@ -20,9 +20,8 @@ use nokhwa_core::{
     pixel_format::RgbFormat,
     traits::CaptureBackendTrait,
     types::{
-        all_known_camera_controls, ApiBackend, CameraControl, CameraFormat, CameraIndex,
-        CameraInfo, ControlValueSetter, FrameFormat, KnownCameraControl, RequestedFormat,
-        RequestedFormatType, Resolution,
+        ApiBackend, CameraControl, CameraFormat, CameraIndex, CameraInfo, ControlValueSetter,
+        FrameFormat, KnownCameraControl, RequestedFormat, RequestedFormatType, Resolution,
     },
 };
 use std::{borrow::Cow, collections::HashMap};
@@ -93,18 +92,14 @@ impl MediaFoundationCaptureDevice {
         MediaFoundationCaptureDevice::new(index, camera_format)
     }
 
-    /// Gets the list of supported [`KnownCameraControl`]s
-    /// # Errors
-    /// May error if there is an error from `MediaFoundation`.
+    /// Gets the list of supported [`KnownCameraControl`]s: every property the camera reports (see
+    /// [`CaptureBackendTrait::camera_controls`]).
     pub fn supported_camera_controls(&self) -> Vec<KnownCameraControl> {
-        let mut supported_camera_controls: Vec<KnownCameraControl> = vec![];
-
-        for camera_control in all_known_camera_controls() {
-            if let Ok(supported) = self.inner.control(camera_control) {
-                supported_camera_controls.push(supported.control());
-            }
-        }
-        supported_camera_controls
+        self.inner
+            .controls()
+            .iter()
+            .map(CameraControl::control)
+            .collect()
     }
 }
 
@@ -211,18 +206,12 @@ impl CaptureBackendTrait for MediaFoundationCaptureDevice {
         self.inner.control(control)
     }
 
+    /// Every `IAMVideoProcAmp` and `IAMCameraControl` property the camera reports, not only the
+    /// named ones: a property without a [`KnownCameraControl`] name is
+    /// [`KnownCameraControl::Other`] with a [`KsControlId`](nokhwa_core::types::KsControlId), and
+    /// each property with an automatic mode is followed by an on/off control for that mode.
     fn camera_controls(&self) -> Result<Vec<CameraControl>, NokhwaError> {
-        let mut camera_ctrls = Vec::with_capacity(15);
-        for ctrl_id in all_known_camera_controls() {
-            let ctrl = match self.camera_control(ctrl_id) {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-
-            camera_ctrls.push(ctrl);
-        }
-        camera_ctrls.shrink_to_fit();
-        Ok(camera_ctrls)
+        Ok(self.inner.controls())
     }
 
     fn set_camera_control(
