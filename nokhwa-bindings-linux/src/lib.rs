@@ -21,7 +21,7 @@ mod internal {
         error::NokhwaError,
         traits::CaptureBackendTrait,
         types::{
-            ApiBackend, CameraControl, CameraFormat, CameraIndex, CameraInfo,
+            ApiBackend, CameraControl, CameraFormat, CameraIndex, CameraInfo, ControlMenuItem,
             ControlValueDescription, ControlValueSetter, FrameFormat, KnownCameraControl,
             KnownCameraControlFlag, RequestedFormat, RequestedFormatType, Resolution,
         },
@@ -38,7 +38,7 @@ mod internal {
         V4L2_CID_TILT_RELATIVE, V4L2_CID_WHITE_BALANCE_TEMPERATURE, V4L2_CID_ZOOM_RELATIVE,
     };
     use v4l::{
-        control::{Control, Flags, Type, Value},
+        control::{Control, Flags, MenuItem, Type, Value},
         frameinterval::FrameIntervalEnum,
         framesize::FrameSizeEnum,
         io::traits::{CaptureStream, Stream},
@@ -69,6 +69,21 @@ mod internal {
             KnownCameraControl::Focus => V4L2_CID_FOCUS_RELATIVE,
             KnownCameraControl::Other(id) => id as u32,
         }
+    }
+
+    /// The items of a V4L2 menu or integer menu, by the value that selects each. An integer
+    /// menu's item is named by its number.
+    fn menu_items(items: &[(u32, MenuItem)]) -> Vec<ControlMenuItem> {
+        items
+            .iter()
+            .map(|(index, item)| {
+                let name = match item {
+                    MenuItem::Name(name) => name.clone(),
+                    MenuItem::Value(value) => value.to_string(),
+                };
+                ControlMenuItem::new(i64::from(*index), name)
+            })
+            .collect()
     }
 
     /// Attempts to convert a [`u32`] V4L2 Control ID into a [`KnownCameraControl`]
@@ -726,14 +741,17 @@ mod internal {
                     let ctrl_current = device.control(&desc)?.value;
 
                     let ctrl_value_desc = match (desc.typ, ctrl_current) {
+                        // A menu keeps its items: the values between minimum and maximum that
+                        // the driver has an item for (often not all of them), with their names.
+                        (Type::Menu | Type::IntegerMenu, Value::Integer(current)) => {
+                            ControlValueDescription::Menu {
+                                value: current,
+                                default: desc.default,
+                                items: menu_items(desc.items.as_deref().unwrap_or_default()),
+                            }
+                        }
                         (
-                            Type::Integer
-                            | Type::Integer64
-                            | Type::Menu
-                            | Type::U8
-                            | Type::U16
-                            | Type::U32
-                            | Type::IntegerMenu,
+                            Type::Integer | Type::Integer64 | Type::U8 | Type::U16 | Type::U32,
                             Value::Integer(current),
                         ) => ControlValueDescription::IntegerRange {
                             min: desc.minimum as i64,

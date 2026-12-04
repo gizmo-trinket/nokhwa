@@ -719,6 +719,112 @@ pub const fn all_known_camera_controls() -> [KnownCameraControl; 15] {
     ]
 }
 
+/// A Windows (Media Foundation / Kernel Streaming) camera property, as the Windows backend
+/// reports it in [`KnownCameraControl::Other`] for properties without a name of their own.
+///
+/// The id packs a tag (so it can't be mistaken for another platform's id), the property set, the
+/// property's number in that set, and whether it stands for the property's automatic mode:
+/// `0x4B53_0000_0000 | set << 16 | auto << 8 | property`. An "automatic mode" control is an on/off
+/// control: on means the camera sets the property itself (`CameraControl_Flags_Auto`), off means
+/// it keeps the value last set (`CameraControl_Flags_Manual`).
+///
+/// This is plain data, so it is available on every platform (for mapping tables and tests).
+#[derive(Copy, Clone, Debug, Hash, Ord, PartialOrd, Eq, PartialEq)]
+#[cfg_attr(feature = "serialize", derive(Serialize, Deserialize))]
+pub struct KsControlId {
+    pub set: KsPropertySet,
+    /// The property's number in its set: `VideoProcAmpProperty` (0 to 13) or
+    /// `CameraControlProperty` (0 to 19).
+    pub property: u8,
+    /// True for the on/off control for the property's automatic mode.
+    pub auto: bool,
+}
+
+/// The property set of a [`KsControlId`].
+#[derive(Copy, Clone, Debug, Hash, Ord, PartialOrd, Eq, PartialEq)]
+#[cfg_attr(feature = "serialize", derive(Serialize, Deserialize))]
+pub enum KsPropertySet {
+    /// `IAMVideoProcAmp` / `PROPSETID_VIDCAP_VIDEOPROCAMP`: brightness, white balance, gain,
+    /// power line frequency, ...
+    VideoProcAmp,
+    /// `IAMCameraControl` / `PROPSETID_VIDCAP_CAMERACONTROL`: exposure, focus, zoom, auto
+    /// exposure priority, ...
+    CameraControl,
+}
+
+impl KsPropertySet {
+    const fn code(self) -> u128 {
+        match self {
+            KsPropertySet::VideoProcAmp => 1,
+            KsPropertySet::CameraControl => 2,
+        }
+    }
+}
+
+const KS_CONTROL_TAG: u128 = 0x4B53_0000_0000;
+const KS_CONTROL_TAG_MASK: u128 = !0xFFFF_FFFF;
+
+impl KsControlId {
+    /// The property `property` of `set`.
+    #[must_use]
+    pub const fn value(set: KsPropertySet, property: u8) -> Self {
+        KsControlId {
+            set,
+            property,
+            auto: false,
+        }
+    }
+
+    /// The on/off control for the automatic mode of `property` of `set`.
+    #[must_use]
+    pub const fn auto_mode(set: KsPropertySet, property: u8) -> Self {
+        KsControlId {
+            set,
+            property,
+            auto: true,
+        }
+    }
+
+    /// The id for [`KnownCameraControl::Other`].
+    #[must_use]
+    pub const fn to_id(self) -> u128 {
+        KS_CONTROL_TAG
+            | (self.set.code() << 16)
+            | ((self.auto as u128) << 8)
+            | (self.property as u128)
+    }
+
+    /// The control as [`KnownCameraControl::Other`].
+    #[must_use]
+    pub const fn to_control(self) -> KnownCameraControl {
+        KnownCameraControl::Other(self.to_id())
+    }
+
+    /// The property an [`KnownCameraControl::Other`] id stands for, if it is one made by
+    /// [`KsControlId::to_id`].
+    #[must_use]
+    pub fn from_id(id: u128) -> Option<Self> {
+        if id & KS_CONTROL_TAG_MASK != KS_CONTROL_TAG {
+            return None;
+        }
+        let set = match (id >> 16) & 0xFFFF {
+            1 => KsPropertySet::VideoProcAmp,
+            2 => KsPropertySet::CameraControl,
+            _ => return None,
+        };
+        let auto = match (id >> 8) & 0xFF {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        Some(KsControlId {
+            set,
+            property: (id & 0xFF) as u8,
+            auto,
+        })
+    }
+}
+
 impl Display for KnownCameraControl {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(f, "{:?}", &self)
@@ -807,6 +913,36 @@ pub enum ControlValueDescription {
         max: (f64, f64, f64),
         default: (f64, f64, f64),
     },
+    /// A control that takes one of a list of values, each with a name: a V4L2 menu or integer
+    /// menu. `value` and `default` are the values of items in `items`, and the control is set
+    /// with [`ControlValueSetter::Integer`] (or [`ControlValueSetter::EnumValue`]) of an item's
+    /// value.
+    Menu {
+        value: i64,
+        default: i64,
+        items: Vec<ControlMenuItem>,
+    },
+}
+
+/// One choice of a [`ControlValueDescription::Menu`].
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serialize", derive(Serialize, Deserialize))]
+pub struct ControlMenuItem {
+    /// The value that selects this item.
+    pub value: i64,
+    /// The driver's name for the item. For an integer menu, the item's number as text.
+    pub name: String,
+}
+
+impl ControlMenuItem {
+    /// Creates a new [`ControlMenuItem`].
+    #[must_use]
+    pub fn new(value: i64, name: impl Into<String>) -> Self {
+        ControlMenuItem {
+            value,
+            name: name.into(),
+        }
+    }
 }
 
 impl ControlValueDescription {
@@ -840,6 +976,7 @@ impl ControlValueDescription {
             ControlValueDescription::RGB { value, .. } => {
                 ControlValueSetter::RGB(value.0, value.1, value.2)
             }
+            ControlValueDescription::Menu { value, .. } => ControlValueSetter::Integer(*value),
         }
     }
 
@@ -935,6 +1072,12 @@ impl ControlValueDescription {
                 Some(v) => *v.0 >= max.0 && *v.1 >= max.1 && *v.2 >= max.2,
                 None => false,
             },
+            ControlValueDescription::Menu { items, .. } => {
+                match setter.as_integer().or_else(|| setter.as_enum()) {
+                    Some(v) => items.iter().any(|item| item.value == *v),
+                    None => false,
+                }
+            }
         }
 
         // match setter {
@@ -1098,6 +1241,21 @@ impl Display for ControlValueDescription {
                     f,
                     "Current: ({}, {}, {}), Max: ({}, {}, {}), Default: ({}, {}, {})",
                     value.0, value.1, value.2, max.0, max.1, max.2, default.0, default.1, default.2
+                )
+            }
+            ControlValueDescription::Menu {
+                value,
+                default,
+                items,
+            } => {
+                let items = items
+                    .iter()
+                    .map(|item| format!("{}: {}", item.value, item.name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                write!(
+                    f,
+                    "(Current: {value}, Default: {default}, Items: [{items}])"
                 )
             }
         }
@@ -1872,4 +2030,57 @@ pub fn buf_bgr_to_rgb(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ks_control_ids_round_trip() {
+        for set in [KsPropertySet::VideoProcAmp, KsPropertySet::CameraControl] {
+            for property in 0..=19 {
+                for id in [
+                    KsControlId::value(set, property),
+                    KsControlId::auto_mode(set, property),
+                ] {
+                    assert_eq!(KsControlId::from_id(id.to_id()), Some(id));
+                }
+            }
+        }
+        assert_eq!(
+            KsControlId::value(KsPropertySet::VideoProcAmp, 13).to_id(),
+            0x4B53_0001_000D
+        );
+        assert_eq!(
+            KsControlId::auto_mode(KsPropertySet::CameraControl, 4).to_id(),
+            0x4B53_0002_0104
+        );
+    }
+
+    #[test]
+    fn other_ids_are_not_ks_controls() {
+        // A V4L2 id (exposure_time_absolute) and the old raw ColorEnable id.
+        assert_eq!(KsControlId::from_id(0x009A_0902), None);
+        assert_eq!(KsControlId::from_id(6), None);
+        assert_eq!(KsControlId::from_id(0x4B53_0003_0001), None);
+    }
+
+    #[test]
+    fn menu_keeps_items_and_reads_as_an_integer() {
+        let menu = ControlValueDescription::Menu {
+            value: 2,
+            default: 0,
+            items: vec![
+                ControlMenuItem::new(0, "Auto Mode"),
+                ControlMenuItem::new(2, "Shutter Priority Mode"),
+            ],
+        };
+        assert_eq!(menu.value(), ControlValueSetter::Integer(2));
+        assert!(menu.verify_setter(&ControlValueSetter::Integer(0)));
+        assert!(menu.verify_setter(&ControlValueSetter::EnumValue(2)));
+        assert!(!menu.verify_setter(&ControlValueSetter::Integer(1)));
+        assert!(!menu.verify_setter(&ControlValueSetter::Boolean(true)));
+        assert!(menu.to_string().contains("2: Shutter Priority Mode"));
+    }
 }
