@@ -1,3 +1,33 @@
+# 0.10.11 (fork)
+nokhwa-core 0.1.9, nokhwa-bindings-linux 0.1.4, nokhwa-bindings-windows 0.4.6.
+
+- `ControlValueDescription::Menu { value, default, items }` with `ControlMenuItem { value, name }`:
+  a control that takes one of a list of named values. It reads as `ControlValueSetter::Integer`
+  and is set with `Integer` (or `EnumValue`) of an item's value. A `match` on
+  `ControlValueDescription` without a wildcard needs the new arm.
+- `KsControlId` / `KsPropertySet`: the ids the Windows backend gives properties without a
+  `KnownCameraControl` name, as `KnownCameraControl::Other`, with `KsControlId::control` and
+  `KsControlId::for_control` and the table of named ones, `KS_NAMED_CONTROLS`. Available on
+  every platform, for mapping tables and tests.
+- `KnownCameraControl::from_v4l2_id` / `v4l2_id` and `V4L2_NAMED_CONTROLS`: the Linux backend's
+  mapping between V4L2 ids and named controls, available on every platform.
+- Linux: menu and integer menu controls (for example `auto_exposure`, `power_line_frequency`)
+  are `Menu` with the driver's items, not an `IntegerRange` from minimum to maximum that included
+  values the driver has no item for.
+- Windows:
+  - `camera_controls` lists every `IAMVideoProcAmp` property (0 to 13) and every
+    `IAMCameraControl` property (0 to 19) the camera reports a range for, not only the 15 named
+    ones: power line frequency (a `Menu`), auto exposure priority (on/off), roll, privacy, ...
+    The relative and combined properties are left out.
+  - Each property with an automatic mode is followed by an on/off control for that mode
+    (`KsControlId::auto_mode`, labeled "<Name> (auto)"). Setting it to `true` puts the property
+    in automatic mode, `false` in manual mode with the value the camera chose last. It is
+    read-only unless the property supports both modes.
+  - The flags of a control give its current mode (`Automatic` or `Manual`), read with `Get`;
+    the supported modes from `GetRange` are no longer overwritten. A property without a manual
+    mode is `ReadOnly`.
+  - Setting a value still puts the property in manual mode.
+
 # 0.10.0
 - Split core types and traits into `nokhwa-core`
   - Now you can use `nokhwa`'s Camera types in your own packages, to e.g. create `nokhwa` extensions or use `nokhwa`'s decoders.  
