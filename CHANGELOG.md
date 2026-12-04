@@ -1,5 +1,5 @@
-# 0.10.10+gizmo.1 (fork of 0.10.10)
-nokhwa-core 0.1.8+gizmo.1, nokhwa-bindings-linux 0.1.3+gizmo.1, nokhwa-bindings-windows 0.4.5+gizmo.1. Build metadata marks the fork: crates.io already has 0.10.11 (and core 0.1.9, linux 0.1.4, windows 0.4.6) with other changes.
+# 0.10.10+gizmo-linux.1 (fork of 0.10.10; branch linux/camera-control, not merged into 0.10)
+nokhwa-core 0.1.8+gizmo-linux.1, nokhwa-bindings-linux 0.1.3+gizmo-linux.1, nokhwa-bindings-windows 0.4.5+gizmo-linux.1. Build metadata marks the fork: crates.io already has 0.10.11 (and core 0.1.9, linux 0.1.4, windows 0.4.6) with other changes.
 
 - `ControlValueDescription::Menu { value, default, items }` with `ControlMenuItem { value, name }`:
   a control that takes one of a list of named values. It reads as `ControlValueSetter::Integer`
