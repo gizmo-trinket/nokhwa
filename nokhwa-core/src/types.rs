@@ -719,6 +719,56 @@ pub const fn all_known_camera_controls() -> [KnownCameraControl; 15] {
     ]
 }
 
+/// The V4L2 control id of each named [`KnownCameraControl`], as the Linux backend maps them.
+/// Every other V4L2 control is [`KnownCameraControl::Other`] with its id.
+///
+/// Note the relative pan, tilt, zoom, iris and focus, the old `V4L2_CID_EXPOSURE` (not
+/// `exposure_time_absolute`), and white balance as a temperature.
+pub const V4L2_NAMED_CONTROLS: [(KnownCameraControl, u32); 15] = [
+    (KnownCameraControl::Brightness, 0x0098_0900),
+    (KnownCameraControl::Contrast, 0x0098_0901),
+    (KnownCameraControl::Saturation, 0x0098_0902),
+    (KnownCameraControl::Hue, 0x0098_0903),
+    (KnownCameraControl::Gamma, 0x0098_0910),
+    (KnownCameraControl::Exposure, 0x0098_0911),
+    (KnownCameraControl::Gain, 0x0098_0913),
+    (KnownCameraControl::WhiteBalance, 0x0098_091A),
+    (KnownCameraControl::Sharpness, 0x0098_091B),
+    (KnownCameraControl::BacklightComp, 0x0098_091C),
+    (KnownCameraControl::Pan, 0x009A_0904),
+    (KnownCameraControl::Tilt, 0x009A_0905),
+    (KnownCameraControl::Focus, 0x009A_090B),
+    (KnownCameraControl::Zoom, 0x009A_090E),
+    (KnownCameraControl::Iris, 0x009A_0912),
+];
+
+impl KnownCameraControl {
+    /// The control the Linux backend reports for the V4L2 control `id`.
+    #[must_use]
+    pub fn from_v4l2_id(id: u32) -> Self {
+        V4L2_NAMED_CONTROLS
+            .iter()
+            .find(|(_, named_id)| *named_id == id)
+            .map_or(KnownCameraControl::Other(u128::from(id)), |(known, _)| {
+                *known
+            })
+    }
+
+    /// The V4L2 control id the Linux backend uses for this control. An `Other` id that isn't a
+    /// V4L2 id (wider than 32 bits) is truncated.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn v4l2_id(self) -> u32 {
+        match self {
+            KnownCameraControl::Other(id) => id as u32,
+            known => V4L2_NAMED_CONTROLS
+                .iter()
+                .find(|(named, _)| *named == known)
+                .map_or(0, |(_, id)| *id),
+        }
+    }
+}
+
 /// A Windows (Media Foundation / Kernel Streaming) camera property, as the Windows backend
 /// reports it in [`KnownCameraControl::Other`] for properties without a name of their own.
 ///
@@ -761,6 +811,70 @@ impl KsPropertySet {
     }
 }
 
+/// The property each named [`KnownCameraControl`] stands for on Windows.
+pub const KS_NAMED_CONTROLS: [(KnownCameraControl, KsControlId); 15] = [
+    (
+        KnownCameraControl::Brightness,
+        KsControlId::value(KsPropertySet::VideoProcAmp, 0),
+    ),
+    (
+        KnownCameraControl::Contrast,
+        KsControlId::value(KsPropertySet::VideoProcAmp, 1),
+    ),
+    (
+        KnownCameraControl::Hue,
+        KsControlId::value(KsPropertySet::VideoProcAmp, 2),
+    ),
+    (
+        KnownCameraControl::Saturation,
+        KsControlId::value(KsPropertySet::VideoProcAmp, 3),
+    ),
+    (
+        KnownCameraControl::Sharpness,
+        KsControlId::value(KsPropertySet::VideoProcAmp, 4),
+    ),
+    (
+        KnownCameraControl::Gamma,
+        KsControlId::value(KsPropertySet::VideoProcAmp, 5),
+    ),
+    (
+        KnownCameraControl::WhiteBalance,
+        KsControlId::value(KsPropertySet::VideoProcAmp, 7),
+    ),
+    (
+        KnownCameraControl::BacklightComp,
+        KsControlId::value(KsPropertySet::VideoProcAmp, 8),
+    ),
+    (
+        KnownCameraControl::Gain,
+        KsControlId::value(KsPropertySet::VideoProcAmp, 9),
+    ),
+    (
+        KnownCameraControl::Pan,
+        KsControlId::value(KsPropertySet::CameraControl, 0),
+    ),
+    (
+        KnownCameraControl::Tilt,
+        KsControlId::value(KsPropertySet::CameraControl, 1),
+    ),
+    (
+        KnownCameraControl::Zoom,
+        KsControlId::value(KsPropertySet::CameraControl, 3),
+    ),
+    (
+        KnownCameraControl::Exposure,
+        KsControlId::value(KsPropertySet::CameraControl, 4),
+    ),
+    (
+        KnownCameraControl::Iris,
+        KsControlId::value(KsPropertySet::CameraControl, 5),
+    ),
+    (
+        KnownCameraControl::Focus,
+        KsControlId::value(KsPropertySet::CameraControl, 6),
+    ),
+];
+
 const KS_CONTROL_TAG: u128 = 0x4B53_0000_0000;
 const KS_CONTROL_TAG_MASK: u128 = !0xFFFF_FFFF;
 
@@ -798,6 +912,38 @@ impl KsControlId {
     #[must_use]
     pub const fn to_control(self) -> KnownCameraControl {
         KnownCameraControl::Other(self.to_id())
+    }
+
+    /// The control the Windows backend reports for this property: its [`KnownCameraControl`]
+    /// name if it has one (see [`KS_NAMED_CONTROLS`]), otherwise [`KnownCameraControl::Other`]
+    /// with this id. An automatic-mode control is always `Other`.
+    #[must_use]
+    pub fn control(self) -> KnownCameraControl {
+        if !self.auto {
+            if let Some((known, _)) = KS_NAMED_CONTROLS
+                .iter()
+                .find(|(_, id)| id.set == self.set && id.property == self.property)
+            {
+                return *known;
+            }
+        }
+        self.to_control()
+    }
+
+    /// The property a control stands for on Windows, or `None` if it isn't one. Also takes
+    /// `Other(6)`, which earlier versions used for `VideoProcAmp_ColorEnable`.
+    #[must_use]
+    pub fn for_control(control: KnownCameraControl) -> Option<Self> {
+        match control {
+            KnownCameraControl::Other(6) => {
+                Some(KsControlId::value(KsPropertySet::VideoProcAmp, 6))
+            }
+            KnownCameraControl::Other(id) => KsControlId::from_id(id),
+            known => KS_NAMED_CONTROLS
+                .iter()
+                .find(|(named, _)| *named == known)
+                .map(|(_, id)| *id),
+        }
     }
 
     /// The property an [`KnownCameraControl::Other`] id stands for, if it is one made by
@@ -2055,6 +2201,46 @@ mod tests {
         assert_eq!(
             KsControlId::auto_mode(KsPropertySet::CameraControl, 4).to_id(),
             0x4B53_0002_0104
+        );
+    }
+
+    #[test]
+    fn named_ks_controls_round_trip() {
+        for (known, id) in KS_NAMED_CONTROLS {
+            assert_eq!(id.control(), known);
+            assert_eq!(KsControlId::for_control(known), Some(id));
+        }
+        let power_line = KsControlId::value(KsPropertySet::VideoProcAmp, 13);
+        assert_eq!(power_line.control(), power_line.to_control());
+        assert_eq!(
+            KsControlId::for_control(power_line.control()),
+            Some(power_line)
+        );
+        let exposure_auto = KsControlId::auto_mode(KsPropertySet::CameraControl, 4);
+        assert_eq!(exposure_auto.control(), exposure_auto.to_control());
+        assert_eq!(
+            KsControlId::for_control(KnownCameraControl::Other(6)),
+            Some(KsControlId::value(KsPropertySet::VideoProcAmp, 6))
+        );
+        assert_eq!(
+            KsControlId::for_control(KnownCameraControl::Other(0x009A_0902)),
+            None
+        );
+    }
+
+    #[test]
+    fn v4l2_ids_round_trip() {
+        for (known, id) in V4L2_NAMED_CONTROLS {
+            assert_eq!(KnownCameraControl::from_v4l2_id(id), known);
+            assert_eq!(known.v4l2_id(), id);
+        }
+        assert_eq!(
+            KnownCameraControl::from_v4l2_id(0x009A_0902),
+            KnownCameraControl::Other(0x009A_0902)
+        );
+        assert_eq!(
+            KnownCameraControl::Other(0x009A_0902).v4l2_id(),
+            0x009A_0902
         );
     }
 

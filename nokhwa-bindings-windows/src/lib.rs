@@ -32,8 +32,7 @@ pub mod properties;
 #[cfg(all(windows, not(feature = "docs-only")))]
 pub mod wmf {
     use crate::properties::{
-        describe, listed_properties, property_for, property_name, set_arguments, PropertyRange,
-        PropertyReading,
+        describe, listed_properties, property_name, set_arguments, PropertyRange, PropertyReading,
     };
     use nokhwa_core::error::NokhwaError;
     use nokhwa_core::types::{
@@ -728,7 +727,7 @@ pub mod wmf {
         }
 
         pub fn control(&self, control: KnownCameraControl) -> Result<CameraControl, NokhwaError> {
-            let id = property_for(control).ok_or(NokhwaError::GetPropertyError {
+            let id = KsControlId::for_control(control).ok_or(NokhwaError::GetPropertyError {
                 property: control.to_string(),
                 error: "Does not exist".to_string(),
             })?;
@@ -767,7 +766,7 @@ pub mod wmf {
             control: KnownCameraControl,
             value: ControlValueSetter,
         ) -> Result<(), NokhwaError> {
-            let id = property_for(control).ok_or(NokhwaError::SetPropertyError {
+            let id = KsControlId::for_control(control).ok_or(NokhwaError::SetPropertyError {
                 property: "CameraControl".to_string(),
                 value: control.to_string(),
                 error: "Does not exist".to_string(),

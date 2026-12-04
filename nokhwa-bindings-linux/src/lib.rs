@@ -31,12 +31,6 @@ mod internal {
         collections::HashMap,
         io::{self, ErrorKind},
     };
-    use v4l::v4l_sys::{
-        V4L2_CID_BACKLIGHT_COMPENSATION, V4L2_CID_BRIGHTNESS, V4L2_CID_CONTRAST, V4L2_CID_EXPOSURE,
-        V4L2_CID_FOCUS_RELATIVE, V4L2_CID_GAIN, V4L2_CID_GAMMA, V4L2_CID_HUE,
-        V4L2_CID_IRIS_RELATIVE, V4L2_CID_PAN_RELATIVE, V4L2_CID_SATURATION, V4L2_CID_SHARPNESS,
-        V4L2_CID_TILT_RELATIVE, V4L2_CID_WHITE_BALANCE_TEMPERATURE, V4L2_CID_ZOOM_RELATIVE,
-    };
     use v4l::{
         control::{Control, Flags, MenuItem, Type, Value},
         frameinterval::FrameIntervalEnum,
@@ -51,24 +45,7 @@ mod internal {
     /// If the associated control is not found, this will return `None` (`ColorEnable`, `Roll`)
     #[allow(clippy::cast_possible_truncation)]
     pub fn known_camera_control_to_id(ctrl: KnownCameraControl) -> u32 {
-        match ctrl {
-            KnownCameraControl::Brightness => V4L2_CID_BRIGHTNESS,
-            KnownCameraControl::Contrast => V4L2_CID_CONTRAST,
-            KnownCameraControl::Hue => V4L2_CID_HUE,
-            KnownCameraControl::Saturation => V4L2_CID_SATURATION,
-            KnownCameraControl::Sharpness => V4L2_CID_SHARPNESS,
-            KnownCameraControl::Gamma => V4L2_CID_GAMMA,
-            KnownCameraControl::WhiteBalance => V4L2_CID_WHITE_BALANCE_TEMPERATURE,
-            KnownCameraControl::BacklightComp => V4L2_CID_BACKLIGHT_COMPENSATION,
-            KnownCameraControl::Gain => V4L2_CID_GAIN,
-            KnownCameraControl::Pan => V4L2_CID_PAN_RELATIVE,
-            KnownCameraControl::Tilt => V4L2_CID_TILT_RELATIVE,
-            KnownCameraControl::Zoom => V4L2_CID_ZOOM_RELATIVE,
-            KnownCameraControl::Exposure => V4L2_CID_EXPOSURE,
-            KnownCameraControl::Iris => V4L2_CID_IRIS_RELATIVE,
-            KnownCameraControl::Focus => V4L2_CID_FOCUS_RELATIVE,
-            KnownCameraControl::Other(id) => id as u32,
-        }
+        ctrl.v4l2_id()
     }
 
     /// The items of a V4L2 menu or integer menu, by the value that selects each. An integer
@@ -90,24 +67,7 @@ mod internal {
     /// If the associated control is not found, this will return `None` (`ColorEnable`, `Roll`)
     #[allow(clippy::cast_lossless)]
     pub fn id_to_known_camera_control(id: u32) -> KnownCameraControl {
-        match id {
-            V4L2_CID_BRIGHTNESS => KnownCameraControl::Brightness,
-            V4L2_CID_CONTRAST => KnownCameraControl::Contrast,
-            V4L2_CID_HUE => KnownCameraControl::Hue,
-            V4L2_CID_SATURATION => KnownCameraControl::Saturation,
-            V4L2_CID_SHARPNESS => KnownCameraControl::Sharpness,
-            V4L2_CID_GAMMA => KnownCameraControl::Gamma,
-            V4L2_CID_WHITE_BALANCE_TEMPERATURE => KnownCameraControl::WhiteBalance,
-            V4L2_CID_BACKLIGHT_COMPENSATION => KnownCameraControl::BacklightComp,
-            V4L2_CID_GAIN => KnownCameraControl::Gain,
-            V4L2_CID_PAN_RELATIVE => KnownCameraControl::Pan,
-            V4L2_CID_TILT_RELATIVE => KnownCameraControl::Tilt,
-            V4L2_CID_ZOOM_RELATIVE => KnownCameraControl::Zoom,
-            V4L2_CID_EXPOSURE => KnownCameraControl::Exposure,
-            V4L2_CID_IRIS_RELATIVE => KnownCameraControl::Iris,
-            V4L2_CID_FOCUS_RELATIVE => KnownCameraControl::Focus,
-            id => KnownCameraControl::Other(id as u128),
-        }
+        KnownCameraControl::from_v4l2_id(id)
     }
 
     /// query v4l2 cameras
@@ -943,6 +903,67 @@ mod internal {
             FrameFormat::RAWRGB => FourCC::new(b"RGB3"),
             FrameFormat::RAWBGR => FourCC::new(b"BGR3"),
             FrameFormat::NV12 => FourCC::new(b"NV12"),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use v4l::v4l_sys::{
+            V4L2_CID_BACKLIGHT_COMPENSATION, V4L2_CID_BRIGHTNESS, V4L2_CID_CONTRAST,
+            V4L2_CID_EXPOSURE, V4L2_CID_FOCUS_RELATIVE, V4L2_CID_GAIN, V4L2_CID_GAMMA,
+            V4L2_CID_HUE, V4L2_CID_IRIS_RELATIVE, V4L2_CID_PAN_RELATIVE, V4L2_CID_SATURATION,
+            V4L2_CID_SHARPNESS, V4L2_CID_TILT_RELATIVE, V4L2_CID_WHITE_BALANCE_TEMPERATURE,
+            V4L2_CID_ZOOM_RELATIVE,
+        };
+
+        #[test]
+        fn named_controls_match_the_v4l2_headers() {
+            for (known, id) in [
+                (KnownCameraControl::Brightness, V4L2_CID_BRIGHTNESS),
+                (KnownCameraControl::Contrast, V4L2_CID_CONTRAST),
+                (KnownCameraControl::Hue, V4L2_CID_HUE),
+                (KnownCameraControl::Saturation, V4L2_CID_SATURATION),
+                (KnownCameraControl::Sharpness, V4L2_CID_SHARPNESS),
+                (KnownCameraControl::Gamma, V4L2_CID_GAMMA),
+                (
+                    KnownCameraControl::WhiteBalance,
+                    V4L2_CID_WHITE_BALANCE_TEMPERATURE,
+                ),
+                (
+                    KnownCameraControl::BacklightComp,
+                    V4L2_CID_BACKLIGHT_COMPENSATION,
+                ),
+                (KnownCameraControl::Gain, V4L2_CID_GAIN),
+                (KnownCameraControl::Pan, V4L2_CID_PAN_RELATIVE),
+                (KnownCameraControl::Tilt, V4L2_CID_TILT_RELATIVE),
+                (KnownCameraControl::Zoom, V4L2_CID_ZOOM_RELATIVE),
+                (KnownCameraControl::Exposure, V4L2_CID_EXPOSURE),
+                (KnownCameraControl::Iris, V4L2_CID_IRIS_RELATIVE),
+                (KnownCameraControl::Focus, V4L2_CID_FOCUS_RELATIVE),
+            ] {
+                assert_eq!(known_camera_control_to_id(known), id, "{known}");
+                assert_eq!(id_to_known_camera_control(id), known, "{id:#x}");
+            }
+        }
+
+        #[test]
+        fn menu_items_keep_values_and_names() {
+            let items = menu_items(&[
+                (0, MenuItem::Name("Auto Mode".to_string())),
+                (2, MenuItem::Name("Shutter Priority Mode".to_string())),
+            ]);
+            assert_eq!(
+                items,
+                vec![
+                    ControlMenuItem::new(0, "Auto Mode"),
+                    ControlMenuItem::new(2, "Shutter Priority Mode"),
+                ]
+            );
+            assert_eq!(
+                menu_items(&[(1, MenuItem::Value(336_000_000))]),
+                vec![ControlMenuItem::new(1, "336000000")]
+            );
         }
     }
 }

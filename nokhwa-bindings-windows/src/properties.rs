@@ -23,16 +23,13 @@
 use nokhwa_core::error::NokhwaError;
 use nokhwa_core::types::{
     CameraControl, ControlMenuItem, ControlValueDescription, ControlValueSetter,
-    KnownCameraControl, KnownCameraControlFlag, KsControlId, KsPropertySet,
+    KnownCameraControlFlag, KsControlId, KsPropertySet,
 };
 
 /// `CameraControl_Flags_Auto` / `VideoProcAmp_Flags_Auto`: the camera sets the property itself.
 pub const FLAG_AUTO: i32 = 0x1;
 /// `CameraControl_Flags_Manual` / `VideoProcAmp_Flags_Manual`: the camera keeps the value set.
 pub const FLAG_MANUAL: i32 = 0x2;
-
-/// `VideoProcAmp_ColorEnable`, which earlier versions took as `KnownCameraControl::Other(6)`.
-const LEGACY_COLOR_ENABLE_ID: u128 = 6;
 
 /// `VideoProcAmp_PowerlineFrequency` (`KSPROPERTY_VIDEOPROCAMP_POWERLINE_FREQUENCY`).
 pub const PROCAMP_POWERLINE_FREQUENCY: u8 = 13;
@@ -134,80 +131,6 @@ pub fn property_name(set: KsPropertySet, property: u8) -> &'static str {
     }
 }
 
-/// The named [`KnownCameraControl`]s and the properties they stand for.
-const NAMED: [(KnownCameraControl, KsPropertySet, u8); 15] = [
-    (
-        KnownCameraControl::Brightness,
-        KsPropertySet::VideoProcAmp,
-        0,
-    ),
-    (KnownCameraControl::Contrast, KsPropertySet::VideoProcAmp, 1),
-    (KnownCameraControl::Hue, KsPropertySet::VideoProcAmp, 2),
-    (
-        KnownCameraControl::Saturation,
-        KsPropertySet::VideoProcAmp,
-        3,
-    ),
-    (
-        KnownCameraControl::Sharpness,
-        KsPropertySet::VideoProcAmp,
-        4,
-    ),
-    (KnownCameraControl::Gamma, KsPropertySet::VideoProcAmp, 5),
-    (
-        KnownCameraControl::WhiteBalance,
-        KsPropertySet::VideoProcAmp,
-        7,
-    ),
-    (
-        KnownCameraControl::BacklightComp,
-        KsPropertySet::VideoProcAmp,
-        8,
-    ),
-    (KnownCameraControl::Gain, KsPropertySet::VideoProcAmp, 9),
-    (KnownCameraControl::Pan, KsPropertySet::CameraControl, 0),
-    (KnownCameraControl::Tilt, KsPropertySet::CameraControl, 1),
-    (KnownCameraControl::Zoom, KsPropertySet::CameraControl, 3),
-    (
-        KnownCameraControl::Exposure,
-        KsPropertySet::CameraControl,
-        4,
-    ),
-    (KnownCameraControl::Iris, KsPropertySet::CameraControl, 5),
-    (KnownCameraControl::Focus, KsPropertySet::CameraControl, 6),
-];
-
-/// The control a property is reported as: its [`KnownCameraControl`] name if it has one,
-/// otherwise [`KnownCameraControl::Other`] with the [`KsControlId`]. An automatic-mode control
-/// is always `Other`.
-#[must_use]
-pub fn control_for(id: KsControlId) -> KnownCameraControl {
-    if !id.auto {
-        if let Some((known, _, _)) = NAMED
-            .iter()
-            .find(|(_, set, property)| *set == id.set && *property == id.property)
-        {
-            return *known;
-        }
-    }
-    id.to_control()
-}
-
-/// The property a control stands for, or `None` if it isn't a Media Foundation property.
-#[must_use]
-pub fn property_for(control: KnownCameraControl) -> Option<KsControlId> {
-    match control {
-        KnownCameraControl::Other(LEGACY_COLOR_ENABLE_ID) => {
-            Some(KsControlId::value(KsPropertySet::VideoProcAmp, 6))
-        }
-        KnownCameraControl::Other(id) => KsControlId::from_id(id),
-        known => NAMED
-            .iter()
-            .find(|(named, _, _)| *named == known)
-            .map(|(_, set, property)| KsControlId::value(*set, *property)),
-    }
-}
-
 /// Whether the property is an on/off switch.
 fn is_on_off(id: KsControlId, range: &PropertyRange) -> bool {
     let known_on_off = matches!(
@@ -257,7 +180,7 @@ pub fn describe(
             flags.push(KnownCameraControlFlag::ReadOnly);
         }
         return CameraControl::new(
-            control_for(id),
+            id.control(),
             format!("{name} (auto)"),
             ControlValueDescription::Boolean {
                 value: reading.is_auto(),
@@ -293,7 +216,7 @@ pub fn describe(
     if !range.supports_manual() {
         flags.push(KnownCameraControlFlag::ReadOnly);
     }
-    CameraControl::new(control_for(id), name.to_string(), description, flags, true)
+    CameraControl::new(id.control(), name.to_string(), description, flags, true)
 }
 
 /// The value and flags to pass to `Set` to give a property `setter`.
@@ -311,7 +234,7 @@ pub fn set_arguments(
     current: &PropertyReading,
     setter: &ControlValueSetter,
 ) -> Result<(i32, i32), NokhwaError> {
-    let control = control_for(id).to_string();
+    let control = id.control().to_string();
     let as_number = match setter {
         ControlValueSetter::Integer(i) | ControlValueSetter::EnumValue(i) => *i,
         ControlValueSetter::Boolean(b) => i64::from(*b),
@@ -365,6 +288,7 @@ pub fn set_arguments(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nokhwa_core::types::KnownCameraControl;
 
     const EXPOSURE: KsControlId = KsControlId::value(KsPropertySet::CameraControl, 4);
     const EXPOSURE_AUTO: KsControlId = KsControlId::auto_mode(KsPropertySet::CameraControl, 4);
@@ -377,32 +301,6 @@ mod tests {
             default: -6,
             capabilities,
         }
-    }
-
-    #[test]
-    fn named_controls_round_trip() {
-        for (known, set, property) in NAMED {
-            let id = KsControlId::value(set, property);
-            assert_eq!(control_for(id), known);
-            assert_eq!(property_for(known), Some(id));
-        }
-    }
-
-    #[test]
-    fn unnamed_and_auto_controls_are_other_ids() {
-        let power_line = KsControlId::value(KsPropertySet::VideoProcAmp, 13);
-        assert_eq!(control_for(power_line), power_line.to_control());
-        assert_eq!(property_for(power_line.to_control()), Some(power_line));
-        assert_eq!(control_for(EXPOSURE_AUTO), EXPOSURE_AUTO.to_control());
-        assert_eq!(
-            property_for(EXPOSURE_AUTO.to_control()),
-            Some(EXPOSURE_AUTO)
-        );
-        assert_eq!(
-            property_for(KnownCameraControl::Other(6)),
-            Some(KsControlId::value(KsPropertySet::VideoProcAmp, 6))
-        );
-        assert_eq!(property_for(KnownCameraControl::Other(0x009A_0902)), None);
     }
 
     #[test]
